@@ -26,6 +26,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.Period;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.temporal.TemporalAmount;
@@ -33,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -227,9 +229,9 @@ public class BinaryStreamReader {
                     return (T) readDate32AsLocalDate();
                 case DateTime:
                 case DateTime32:
-                    return convertDateTime(readDateTime32(resolveTimeZone(actualColumn)), typeHint);
+                    return convertDateTime(readDateTime32(zoneIdOf(actualColumn)), typeHint);
                 case DateTime64:
-                    return convertDateTime(readDateTime64(scale, resolveTimeZone(actualColumn)), typeHint);
+                    return convertDateTime(readDateTime64(scale, zoneIdOf(actualColumn)), typeHint);
                 case Time:
                     return (T) readTime();
                 case Time64:
@@ -1364,7 +1366,7 @@ public class BinaryStreamReader {
      * @return the timezone used to interpret the column's epoch value; never {@code null}
      */
     private TimeZone resolveTimeZone(ClickHouseColumn column) {
-        // An indexed loop: this method runs for each value, and a for-each loop makes an iterator each time.
+        // An indexed loop: a for-each loop over this list makes an iterator each time.
         List<String> params = column.getParameters();
         for (int i = 0, size = params.size(); i < size; i++) {
             String param = params.get(i);
@@ -1388,8 +1390,61 @@ public class BinaryStreamReader {
         return column.getTimeZoneOrDefault(timeZone);
     }
 
-    private ZonedDateTime readDateTime32(TimeZone tz) throws IOException {
-        return readDateTime32(input, bufferAllocator.allocate(INT32_SIZE), tz);
+    // The ID of the zone that TimeZone.getTimeZone gives for a name that the JDK does not know
+    private static final String UNKNOWN_ZONE_ID = "GMT";
+
+    // The most columns whose resolved zone is kept, see zoneIdOf(ClickHouseColumn)
+    private static final int MAX_KEPT_ZONES = 64;
+
+    // The DateTime column whose zone was asked for last, and that zone
+    private ClickHouseColumn lastZoneColumn;
+    private ZoneId lastZoneId;
+
+    // The resolved zones of the columns whose parameters must be read, by column object
+    private Map<ClickHouseColumn, ZoneId> resolvedZoneIds;
+
+    /**
+     * Returns the zone of the values of a {@code DateTime}/{@code DateTime64} column, without the work of
+     * {@link #resolveTimeZone(ClickHouseColumn)} for each value. A reader is used by one thread, and a
+     * column does not change its zone, so the result for a column object can be kept.
+     */
+    private ZoneId zoneIdOf(ClickHouseColumn column) {
+        if (column == lastZoneColumn) {
+            // The Native format and arrays read many values of one column one after the other, and a row
+            // with one DateTime column asks for the same column each time.
+            return lastZoneId;
+        }
+        TimeZone columnTimeZone = column.getTimeZone();
+        ZoneId zoneId;
+        if (columnTimeZone == null) {
+            // The column has no time zone. Its parameters hold the scale at most.
+            zoneId = resolveTimeZone(column).toZoneId();
+        } else if (!UNKNOWN_ZONE_ID.equals(columnTimeZone.getID())) {
+            // The column has a time zone name that the JDK knows, so it is not a 'Fixed/UTC' name.
+            zoneId = columnTimeZone.toZoneId();
+        } else {
+            // 'GMT', or a name that the JDK does not know, for example 'Fixed/UTC+05:30:00'. The parameters
+            // must be read and the result can be a new zone object, so it is kept for the column.
+            zoneId = resolvedZoneIds == null ? null : resolvedZoneIds.get(column);
+            if (zoneId == null) {
+                zoneId = resolveTimeZone(column).toZoneId();
+                if (resolvedZoneIds == null) {
+                    resolvedZoneIds = new IdentityHashMap<>();
+                } else if (resolvedZoneIds.size() >= MAX_KEPT_ZONES) {
+                    // A Dynamic column makes a new column object for each value.
+                    resolvedZoneIds.clear();
+                }
+                resolvedZoneIds.put(column, zoneId);
+            }
+        }
+        lastZoneColumn = column;
+        lastZoneId = zoneId;
+        return zoneId;
+    }
+
+    private ZonedDateTime readDateTime32(ZoneId zoneId) throws IOException {
+        long time = readUnsignedIntLE(input, bufferAllocator.allocate(INT32_SIZE));
+        return Instant.ofEpochSecond(Math.max(time, 0L)).atZone(zoneId);
     }
 
     /**
@@ -1434,6 +1489,14 @@ public class BinaryStreamReader {
      * @throws IOException
      */
     public static ZonedDateTime readDateTime64(InputStream input, byte[] buff, int scale, TimeZone tz) throws IOException {
+        return readDateTime64Instant(input, buff, scale).atZone(tz.toZoneId());
+    }
+
+    private ZonedDateTime readDateTime64(int scale, ZoneId zoneId) throws IOException {
+        return readDateTime64Instant(input, bufferAllocator.allocate(INT64_SIZE), scale).atZone(zoneId);
+    }
+
+    private static Instant readDateTime64Instant(InputStream input, byte[] buff, int scale) throws IOException {
         long value = readLongLE(input, buff);
         int nanoSeconds = 0;
         if (scale > 0) {
@@ -1449,7 +1512,7 @@ public class BinaryStreamReader {
             }
         }
 
-        return Instant.ofEpochSecond(value, nanoSeconds).atZone(tz.toZoneId());
+        return Instant.ofEpochSecond(value, nanoSeconds);
     }
 
     private final byte[] STRING_BUFF = new byte[1024];
