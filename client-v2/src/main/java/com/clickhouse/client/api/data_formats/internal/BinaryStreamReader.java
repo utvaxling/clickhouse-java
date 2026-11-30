@@ -248,7 +248,7 @@ public class BinaryStreamReader {
                     return (T) readIntervalValue(dataType, input);
                 case IPv4:
                     // https://clickhouse.com/docs/en/sql-reference/data-types/ipv4
-                    return (T) Inet4Address.getByAddress(readNBytesLE(input, 4));
+                    return (T) Inet4Address.getByAddress(readNBytesLE(input, int32Buff, 0, INT32_SIZE));
                 case IPv6:
                     // https://clickhouse.com/docs/en/sql-reference/data-types/ipv6
                     return (T) Inet6Address.getByAddress(readNBytes(input, 16));
@@ -517,7 +517,9 @@ public class BinaryStreamReader {
      * @throws IOException when IO error occurs
      */
     public BigInteger readBigIntegerLE(int len, boolean unsigned) throws IOException {
-        return readBigIntegerLE(input, bufferAllocator.allocate(len), len, unsigned);
+        // The buffer is used only until the BigInteger is made,
+        // so the 8 bytes of UInt64 go into the buffer of the reader.
+        return readBigIntegerLE(input, len == INT64_SIZE ? int64Buff : bufferAllocator.allocate(len), len, unsigned);
     }
 
     public static final int INT16_SIZE = 2;
@@ -623,10 +625,6 @@ public class BinaryStreamReader {
             total += r;
         }
         return buffer;
-    }
-
-    private byte[] readNBytesLE(InputStream input, int len) throws IOException {
-        return readNBytesLE(input, bufferAllocator.allocate(len), 0, len);
     }
 
     /**
@@ -1289,7 +1287,7 @@ public class BinaryStreamReader {
      * @throws IOException when IO error occurs
      */
     private ZonedDateTime readDate(TimeZone tz) throws IOException {
-        return readDate(input, bufferAllocator.allocate(INT16_SIZE), tz);
+        return readDate(input, int16Buff, tz);
     }
 
     /**
@@ -1313,7 +1311,7 @@ public class BinaryStreamReader {
      */
     public ZonedDateTime readDate32(TimeZone tz)
             throws IOException {
-        return readDate32(input, bufferAllocator.allocate(INT32_SIZE), tz);
+        return readDate32(input, int32Buff, tz);
     }
 
     public LocalDate readDateAsLocalDate() throws IOException {
@@ -1389,7 +1387,7 @@ public class BinaryStreamReader {
     }
 
     private ZonedDateTime readDateTime32(TimeZone tz) throws IOException {
-        return readDateTime32(input, bufferAllocator.allocate(INT32_SIZE), tz);
+        return readDateTime32(input, int32Buff, tz);
     }
 
     /**
@@ -1413,7 +1411,7 @@ public class BinaryStreamReader {
      * @throws IOException when IO error occurs
      */
     public ZonedDateTime readDateTime64(int scale, TimeZone tz) throws IOException {
-        return readDateTime64(input, bufferAllocator.allocate(INT64_SIZE), scale, tz);
+        return readDateTime64(input, int64Buff, scale, tz);
     }
 
 
