@@ -602,6 +602,35 @@ public class QueryTests extends BaseIntegrationTest {
         }
     }
 
+    @DataProvider(name = "recordMapFormats")
+    public static Object[][] recordMapFormats() {
+        return new Object[][] {
+                {ClickHouseFormat.Native},
+                {ClickHouseFormat.RowBinaryWithNamesAndTypes},
+        };
+    }
+
+    @Test(groups = {"integration"}, dataProvider = "recordMapFormats")
+    public void testRecordMapOfEachRowInSeveralBlocks(ClickHouseFormat format) throws Exception {
+        final int rows = 10;
+        String sql = "SELECT toInt32(number) AS id, concat('row-', toString(number)) AS s, toInt64(number * 10) AS tail"
+                + " FROM numbers(" + rows + ")";
+        QuerySettings settings = new QuerySettings().setFormat(format).serverSetting("max_block_size", "3");
+        try (QueryResponse response = client.query(sql, settings).get()) {
+            ClickHouseBinaryFormatReader reader = client.newBinaryFormatReader(response);
+            for (int i = 0; i < rows; i++) {
+                Map<String, Object> record = reader.next();
+                Assert.assertNotNull(record, "Expected a row at index " + i);
+                Assert.assertEquals(record.size(), 3);
+                Assert.assertEquals(record.get("id"), i);
+                Assert.assertEquals(record.get("s"), "row-" + i);
+                Assert.assertEquals(record.get("tail"), i * 10L);
+                Assert.assertEquals(record.values(), Arrays.asList(i, "row-" + i, i * 10L));
+            }
+            Assert.assertNull(reader.next());
+        }
+    }
+
     @Test(groups = {"integration"})
     public void testBinaryStreamReader() throws Exception {
         final String table = "dynamic_schema_test_table";
