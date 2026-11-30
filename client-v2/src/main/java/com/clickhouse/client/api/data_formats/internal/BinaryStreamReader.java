@@ -1364,7 +1364,10 @@ public class BinaryStreamReader {
      * @return the timezone used to interpret the column's epoch value; never {@code null}
      */
     private TimeZone resolveTimeZone(ClickHouseColumn column) {
-        for (String param : column.getParameters()) {
+        // An indexed loop: this method runs for each value, and a for-each loop makes an iterator each time.
+        List<String> params = column.getParameters();
+        for (int i = 0, size = params.size(); i < size; i++) {
+            String param = params.get(i);
             // The timezone is the sole quoted (non-numeric) parameter of a DateTime type; the
             // server may emit it quoted ('Fixed/UTC+05:30:00') or bare (in dynamic subcolumns).
             int start = !param.isEmpty() && param.charAt(0) == '\'' ? 1 : 0;
