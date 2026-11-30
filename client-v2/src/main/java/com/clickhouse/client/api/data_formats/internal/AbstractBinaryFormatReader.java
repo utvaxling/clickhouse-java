@@ -104,6 +104,12 @@ public abstract class AbstractBinaryFormatReader implements ClickHouseBinaryForm
     protected Object[] currentRecord;
     protected Object[] nextRecord;
 
+    // Map views of the last two record arrays, see recordView(Object[])
+    private Object[] viewedRecord;
+    private Map<String, Object> recordView;
+    private Object[] otherViewedRecord;
+    private Map<String, Object> otherRecordView;
+
     protected boolean nextRecordEmpty = true;
 
     /**
@@ -275,12 +281,12 @@ public abstract class AbstractBinaryFormatReader implements ClickHouseBinaryForm
                 currentRecord = nextRecord;
                 nextRecord = tmp;
                 readNextRecord();
-                return new RecordWrapper(currentRecord, schema);
+                return recordView(currentRecord);
             } else {
                 try {
                     if (readRecord(currentRecord)) {
                         readNextRecord();
-                        return new RecordWrapper(currentRecord, schema);
+                        return recordView(currentRecord);
                     } else {
                         currentRecord = null;
                         return null;
@@ -296,7 +302,26 @@ public abstract class AbstractBinaryFormatReader implements ClickHouseBinaryForm
     }
 
     protected Map<String, Object> wrapRecord(Object[] record) {
-        return new RecordWrapper(record, schema);
+        return recordView(record);
+    }
+
+    /**
+     * Returns the map view of a record array. The reader reads all rows into the same one or two arrays, so
+     * it keeps the views of the last two arrays and returns them again. It does not make a view for each row.
+     */
+    private Map<String, Object> recordView(Object[] record) {
+        if (record == viewedRecord && recordView != null) {
+            return recordView;
+        }
+        if (record == otherViewedRecord && otherRecordView != null) {
+            return otherRecordView;
+        }
+        Map<String, Object> view = new RecordWrapper(record, schema);
+        otherViewedRecord = viewedRecord;
+        otherRecordView = recordView;
+        viewedRecord = record;
+        recordView = view;
+        return view;
     }
 
     protected void endReached() {
@@ -311,6 +336,10 @@ public abstract class AbstractBinaryFormatReader implements ClickHouseBinaryForm
 
         this.currentRecord = new Object[columns.length];
         this.nextRecord = new Object[columns.length];
+        this.viewedRecord = null;
+        this.recordView = null;
+        this.otherViewedRecord = null;
+        this.otherRecordView = null;
 
         for (int i = 0; i < columns.length; i++) {
             ClickHouseColumn column = columns[i];
