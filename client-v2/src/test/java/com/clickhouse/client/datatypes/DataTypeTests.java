@@ -2033,6 +2033,55 @@ public class DataTypeTests extends BaseIntegrationTest {
         Assert.assertEquals(row.getInstant("dt_utc"), Instant.ofEpochSecond(1705314600L));
     }
 
+    @DataProvider(name = "dateTimeZoneFormats")
+    public static Object[][] dateTimeZoneFormats() {
+        return new Object[][] {
+                {ClickHouseFormat.RowBinaryWithNamesAndTypes, true},
+                {ClickHouseFormat.Native, false},
+        };
+    }
+
+    @Test(groups = {"integration"}, dataProvider = "dateTimeZoneFormats")
+    public void testDateTimeColumnsWithDifferentZonesInSeveralRows(ClickHouseFormat format, boolean checkZones)
+            throws Exception {
+        final int rows = 5;
+        String sql = "SELECT addSeconds(toDateTime('2024-01-15 10:30:00', 'Fixed/UTC+05:30:00'), number) AS dt_plus, "
+                + "addSeconds(toDateTime('2024-01-15 10:30:00', 'Fixed/UTC-08:00:00'), number) AS dt_minus, "
+                + "addSeconds(toDateTime64('2024-01-15 10:30:00.123', 3, 'Fixed/UTC+05:30:00'), number) AS dt64_plus, "
+                + "addSeconds(toDateTime('2024-01-15 10:30:00', 'Europe/Berlin'), number) AS dt_iana, "
+                + "addSeconds(toDateTime('2024-01-15 10:30:00', 'UTC'), number) AS dt_utc, "
+                + "toInt64(number) AS tail FROM numbers(" + rows + ")";
+        final LocalDateTime wallClock = LocalDateTime.of(2024, 1, 15, 10, 30, 0);
+        QuerySettings settings = new QuerySettings().setFormat(format).serverSetting("max_block_size", "2");
+        try (QueryResponse response = client.query(sql, settings).get()) {
+            ClickHouseBinaryFormatReader reader = client.newBinaryFormatReader(response);
+            for (int i = 0; i < rows; i++) {
+                Assert.assertNotNull(reader.next(), "Expected a row at index " + i);
+                Assert.assertEquals(reader.getInstant("dt_plus"), Instant.ofEpochSecond(1705294800L + i));
+                Assert.assertEquals(reader.getInstant("dt_minus"), Instant.ofEpochSecond(1705343400L + i));
+                Assert.assertEquals(reader.getInstant("dt64_plus"), Instant.ofEpochSecond(1705294800L + i, 123_000_000L));
+                Assert.assertEquals(reader.getInstant("dt_iana"), Instant.ofEpochSecond(1705311000L + i));
+                Assert.assertEquals(reader.getInstant("dt_utc"), Instant.ofEpochSecond(1705314600L + i));
+                Assert.assertEquals(reader.getLong("tail"), (long) i);
+                if (checkZones) {
+                    LocalDateTime expected = wallClock.plusSeconds(i);
+                    Assert.assertEquals(reader.getZonedDateTime("dt_plus").toLocalDateTime(), expected);
+                    Assert.assertEquals(reader.getZonedDateTime("dt_plus").getOffset(), ZoneOffset.of("+05:30"));
+                    Assert.assertEquals(reader.getZonedDateTime("dt_minus").toLocalDateTime(), expected);
+                    Assert.assertEquals(reader.getZonedDateTime("dt_minus").getOffset(), ZoneOffset.of("-08:00"));
+                    Assert.assertEquals(reader.getZonedDateTime("dt64_plus").toLocalDateTime(),
+                            expected.withNano(123_000_000));
+                    Assert.assertEquals(reader.getZonedDateTime("dt64_plus").getOffset(), ZoneOffset.of("+05:30"));
+                    Assert.assertEquals(reader.getZonedDateTime("dt_iana").toLocalDateTime(), expected);
+                    Assert.assertEquals(reader.getZonedDateTime("dt_iana").getZone().getId(), "Europe/Berlin");
+                    Assert.assertEquals(reader.getZonedDateTime("dt_utc").toLocalDateTime(), expected);
+                    Assert.assertEquals(reader.getZonedDateTime("dt_utc").getOffset(), ZoneOffset.UTC);
+                }
+            }
+            Assert.assertNull(reader.next());
+        }
+    }
+
     @Test(groups = {"integration"}, dataProvider = "testTimeData")
     public void testTime(String column, String value, LocalDateTime expectedDt) throws Exception {
         if (isVersionMatch("(,25.5]")) {
