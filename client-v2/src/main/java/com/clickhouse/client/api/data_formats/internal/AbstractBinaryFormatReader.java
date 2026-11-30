@@ -397,19 +397,38 @@ public abstract class AbstractBinaryFormatReader implements ClickHouseBinaryForm
         int colIndex = index - 1;
         Function<Object, Object> converter = (Function<Object, Object>) convertions[colIndex].get(targetType);
         if (converter != null) {
-            Object value = readValue(index);
-            if (value == null) {
-                if (targetType == NumberConverter.NumberType.BigInteger || targetType == NumberConverter.NumberType.BigDecimal) {
-                    return null;
-                }
-                throw new NullValueException("Column at index " + index + " has null value and it cannot be cast to " +
-                        targetType.getTypeName());
-            }
-            return (T) converter.apply(value);
+            Object value = readValueToConvert(index, targetType);
+            return value == null ? null : (T) converter.apply(value);
         } else {
             throw new ClientException("Column at index " + index + " " + columns[colIndex].getDataType().name() +
                     " cannot be converted to " + targetType.getTypeName());
         }
+    }
+
+    /**
+     * Returns the value that a number getter converts.
+     *
+     * @return the value; {@code null} only when {@code targetType} is BigInteger or BigDecimal
+     * @throws NullValueException when the value is {@code null} and {@code targetType} is a primitive
+     */
+    private Object readValueToConvert(int index, NumberConverter.NumberType targetType) {
+        Object value = readValue(index);
+        if (value == null && targetType != NumberConverter.NumberType.BigInteger
+                && targetType != NumberConverter.NumberType.BigDecimal) {
+            throw new NullValueException("Column at index " + index + " has null value and it cannot be cast to " +
+                    targetType.getTypeName());
+        }
+        return value;
+    }
+
+    /**
+     * Tells if the column has the standard number converters. The getters of primitives then call
+     * {@link NumberConverter} directly: a converter from the map returns an object, so a call through it
+     * makes a box for each value. All other columns go through {@link #readNumberValue}, which also reports
+     * a column that cannot be converted.
+     */
+    private boolean hasStandardNumberConverters(int index) {
+        return convertions[index - 1] == NumberConverter.NUMBER_CONVERTERS;
     }
 
     @Override
@@ -614,36 +633,57 @@ public abstract class AbstractBinaryFormatReader implements ClickHouseBinaryForm
 
     @Override
     public byte getByte(int index) {
+        if (hasStandardNumberConverters(index)) {
+            return NumberConverter.toByte(readValueToConvert(index, NumberConverter.NumberType.Byte));
+        }
         return readNumberValue(index, NumberConverter.NumberType.Byte);
     }
 
     @Override
     public short getShort(int index) {
+        if (hasStandardNumberConverters(index)) {
+            return NumberConverter.toShort(readValueToConvert(index, NumberConverter.NumberType.Short));
+        }
         return readNumberValue(index, NumberConverter.NumberType.Short);
     }
 
     @Override
     public int getInteger(int index) {
+        if (hasStandardNumberConverters(index)) {
+            return NumberConverter.toInt(readValueToConvert(index, NumberConverter.NumberType.Int));
+        }
         return readNumberValue(index, NumberConverter.NumberType.Int);
     }
 
     @Override
     public long getLong(int index) {
+        if (hasStandardNumberConverters(index)) {
+            return NumberConverter.toLong(readValueToConvert(index, NumberConverter.NumberType.Long));
+        }
         return readNumberValue(index, NumberConverter.NumberType.Long);
     }
 
     @Override
     public float getFloat(int index) {
+        if (hasStandardNumberConverters(index)) {
+            return NumberConverter.toFloat(readValueToConvert(index, NumberConverter.NumberType.Float));
+        }
         return readNumberValue(index, NumberConverter.NumberType.Float);
     }
 
     @Override
     public double getDouble(int index) {
+        if (hasStandardNumberConverters(index)) {
+            return NumberConverter.toDouble(readValueToConvert(index, NumberConverter.NumberType.Double));
+        }
         return readNumberValue(index, NumberConverter.NumberType.Double);
     }
 
     @Override
     public boolean getBoolean(int index) {
+        if (hasStandardNumberConverters(index)) {
+            return SerializerUtils.convertToBoolean(readValueToConvert(index, NumberConverter.NumberType.Boolean));
+        }
         return readNumberValue(index, NumberConverter.NumberType.Boolean);
     }
 
