@@ -1,8 +1,6 @@
 package com.clickhouse.client.api.internal;
 
 import com.clickhouse.client.api.ClientException;
-import com.clickhouse.data.ClickHouseByteUtils;
-import com.clickhouse.data.ClickHouseCityHash;
 import com.clickhouse.data.ClickHouseUtils;
 import com.github.luben.zstd.Zstd;
 import net.jpountz.lz4.LZ4FastDecompressor;
@@ -138,8 +136,7 @@ public class CompressedBlockInputStream extends InputStream {
             throw new EOFException("Unexpected end of stream");
         }
 
-        long[] real = ClickHouseCityHash.cityHash128(block, 0, compressedSizeWithHeader);
-        if (real[0] != getInt64(headerBuff, 0) || real[1] != ClickHouseByteUtils.getInt64(headerBuff, 8)) {
+        if (!CityHash128.matches(block, 0, compressedSizeWithHeader, headerBuff, 0)) {
             throw new ClientException("Corrupted stream: checksum mismatch");
         }
 

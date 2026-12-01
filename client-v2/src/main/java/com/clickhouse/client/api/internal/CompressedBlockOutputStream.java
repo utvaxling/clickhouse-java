@@ -1,6 +1,5 @@
 package com.clickhouse.client.api.internal;
 
-import com.clickhouse.data.ClickHouseCityHash;
 import com.github.luben.zstd.Zstd;
 import net.jpountz.lz4.LZ4Compressor;
 import org.slf4j.Logger;
@@ -82,9 +81,7 @@ public abstract class CompressedBlockOutputStream extends OutputStream {
             int compressedSizeWithHeader = compressed + 9;
             CompressedBlockInputStream.setInt32(compressedBuffer.array(), 17, compressedSizeWithHeader); // compressed size with header
             CompressedBlockInputStream.setInt32(compressedBuffer.array(), 21, uncompressedLen); // uncompressed size
-            long[] hash = ClickHouseCityHash.cityHash128(compressedBuffer.array(), 16, compressedSizeWithHeader);
-            setInt64(compressedBuffer.array(), 0, hash[0]);
-            setInt64(compressedBuffer.array(), 8, hash[1]);
+            CityHash128.write(compressedBuffer.array(), 16, compressedSizeWithHeader, compressedBuffer.array(), 0);
             compressedBuffer.flip();
             out.write(compressedBuffer.array(), 0, compressed + 25);
             inBuffer.clear();
