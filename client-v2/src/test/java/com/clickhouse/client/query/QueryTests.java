@@ -474,6 +474,51 @@ public class QueryTests extends BaseIntegrationTest {
     }
 
     @Test
+    public void testSameQueryGivesSameSchemaObject() throws Exception {
+        QuerySettings querySettings = new QuerySettings().setFormat(ClickHouseFormat.RowBinaryWithNamesAndTypes);
+        TableSchema firstSchema;
+        try (QueryResponse response = client.query("SELECT toInt32(1) AS id, 'one' AS name", querySettings).get()) {
+            ClickHouseBinaryFormatReader reader = client.newBinaryFormatReader(response);
+            firstSchema = reader.getSchema();
+            Assert.assertNotNull(reader.next());
+            Assert.assertEquals(reader.getInteger("id"), 1);
+            Assert.assertEquals(reader.getString("name"), "one");
+            Assert.assertNull(reader.next());
+        }
+
+        // The same names and types with other values: the client gives the schema that it parsed before
+        try (QueryResponse response = client.query("SELECT toInt32(2) AS id, 'two' AS name", querySettings).get()) {
+            ClickHouseBinaryFormatReader reader = client.newBinaryFormatReader(response);
+            Assert.assertSame(reader.getSchema(), firstSchema);
+            Assert.assertNotNull(reader.next());
+            Assert.assertEquals(reader.getInteger("id"), 2);
+            Assert.assertEquals(reader.getString("name"), "two");
+            Assert.assertNull(reader.next());
+        }
+
+        // The same names with another type: a new schema, and the first schema does not change
+        try (QueryResponse response = client.query("SELECT toInt64(3) AS id, 'three' AS name", querySettings).get()) {
+            ClickHouseBinaryFormatReader reader = client.newBinaryFormatReader(response);
+            Assert.assertNotSame(reader.getSchema(), firstSchema);
+            Assert.assertEquals(reader.getSchema().getColumnByName("id").getDataType(), ClickHouseDataType.Int64);
+            Assert.assertNotNull(reader.next());
+            Assert.assertEquals(reader.getLong("id"), 3L);
+            Assert.assertEquals(reader.getString("name"), "three");
+            Assert.assertNull(reader.next());
+        }
+        Assert.assertEquals(firstSchema.getColumnByName("id").getDataType(), ClickHouseDataType.Int32);
+
+        // Each client has a cache of its own
+        try (Client otherClient = newClient().build();
+             QueryResponse response = otherClient.query("SELECT toInt32(1) AS id, 'one' AS name", querySettings).get()) {
+            ClickHouseBinaryFormatReader reader = otherClient.newBinaryFormatReader(response);
+            Assert.assertNotSame(reader.getSchema(), firstSchema);
+            Assert.assertNotNull(reader.next());
+            Assert.assertEquals(reader.getInteger("id"), 1);
+        }
+    }
+
+    @Test
     public void testReadingArrayInNative() throws Exception {
 
         QuerySettings querySettings = new QuerySettings().setFormat(ClickHouseFormat.RowBinaryWithNamesAndTypes);

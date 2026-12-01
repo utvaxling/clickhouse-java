@@ -23,6 +23,7 @@ import com.clickhouse.client.api.internal.CredentialsManager;
 import com.clickhouse.client.api.internal.DataTypeConverter;
 import com.clickhouse.client.api.internal.HttpAPIClientHelper;
 import com.clickhouse.client.api.internal.MapUtils;
+import com.clickhouse.client.api.internal.ResponseSchemaCache;
 import com.clickhouse.client.api.internal.TableSchemaParser;
 import com.clickhouse.client.api.internal.ValidationUtils;
 import com.clickhouse.client.api.internal.Versions;
@@ -149,6 +150,9 @@ public class Client implements AutoCloseable {
     private final Map<String, TableSchema> tableSchemaCache = new ConcurrentHashMap<>();
 
     private final Map<String, Boolean> tableSchemaHasDefaults = new ConcurrentHashMap<>();
+
+    // Parsed headers of responses in format RowBinaryWithNamesAndTypes
+    private final ResponseSchemaCache responseSchemaCache = new ResponseSchemaCache();
 
     private final Map<ClickHouseDataType, Class<?>> typeHintMapping;
 
@@ -2508,7 +2512,8 @@ public class Client implements AutoCloseable {
                         byteBufferPool, typeHintMapping);
                 break;
             case RowBinaryWithNamesAndTypes:
-                reader = new RowBinaryWithNamesAndTypesFormatReader(response.getInputStream(), response.getSettings(), byteBufferPool, typeHintMapping);
+                reader = new RowBinaryWithNamesAndTypesFormatReader(response.getInputStream(), response.getSettings(),
+                        byteBufferPool, typeHintMapping, responseSchemaCache);
                 break;
             case RowBinaryWithNames:
                 reader = new RowBinaryWithNamesFormatReader(response.getInputStream(), response.getSettings(), schema, byteBufferPool, typeHintMapping);
