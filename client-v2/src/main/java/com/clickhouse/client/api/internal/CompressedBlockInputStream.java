@@ -10,7 +10,6 @@ import org.slf4j.LoggerFactory;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.ByteBuffer;
 
 public class CompressedBlockInputStream extends InputStream {
 
@@ -19,9 +18,12 @@ public class CompressedBlockInputStream extends InputStream {
 
     private final InputStream in;
 
-    private ByteBuffer buffer;
+    // The decompressed bytes of the current block. The bytes from position to limit are not read yet.
+    private byte[] buffer;
 
-    private final byte[] tmpBuffer = new byte[1];
+    private int position;
+
+    private int limit;
 
 
     public CompressedBlockInputStream(InputStream in, LZ4FastDecompressor decompressor, int bufferSize) {
@@ -29,14 +31,17 @@ public class CompressedBlockInputStream extends InputStream {
         LOG.debug("Using decompressor with buffer size {}", bufferSize);
         this.decompressor = decompressor;
         this.in = in;
-        this.buffer = ByteBuffer.allocate(bufferSize);
-        this.buffer.limit(0);
+        this.buffer = new byte[bufferSize];
     }
 
     @Override
     public int read() throws IOException {
-        int n = read(tmpBuffer, 0, 1);
-        return n == -1 ? -1 : tmpBuffer[0] & 0xFF;
+        while (position == limit) {
+            if (refill() == -1) {
+                return -1;
+            }
+        }
+        return buffer[position++] & 0xFF;
     }
 
     @Override
@@ -55,8 +60,9 @@ public class CompressedBlockInputStream extends InputStream {
 
         int readBytes = 0;
         do {
-            int remaining = Math.min(len - readBytes, buffer.remaining());
-            buffer.get(b, off + readBytes, remaining);
+            int remaining = Math.min(len - readBytes, limit - position);
+            System.arraycopy(buffer, position, b, off + readBytes, remaining);
+            position += remaining;
             readBytes += remaining;
         } while (readBytes < len && refill() != -1);
 
@@ -140,28 +146,28 @@ public class CompressedBlockInputStream extends InputStream {
             throw new ClientException("Corrupted stream: checksum mismatch");
         }
 
-        if (buffer.capacity() < uncompressedSize) {
-            buffer = ByteBuffer.allocate(uncompressedSize);
+        if (buffer.length < uncompressedSize) {
+            buffer = new byte[uncompressedSize];
         }
 
         switch (magicNumber) {
             case MAGIC_LZ4: {
-                decompressor.decompress(block, offset, buffer.array(), 0, uncompressedSize);
+                decompressor.decompress(block, offset, buffer, 0, uncompressedSize);
                 break;
             }
             case MAGIC_ZSTD_3: {
-                Zstd.decompressByteArray(buffer.array(), 0, uncompressedSize, block, offset, remaining);
+                Zstd.decompressByteArray(buffer, 0, uncompressedSize, block, offset, remaining);
                 break;
             }
             case MAGIC_NONE:
                 // block is not compressed - just put it.
-                System.arraycopy(block, offset, buffer.array(), 0, uncompressedSize);
+                System.arraycopy(block, offset, buffer, 0, uncompressedSize);
                 break;
             default:
                 throw new ClientException("bug: Should not reach here");
         }
-        buffer.position(0);
-        buffer.limit(uncompressedSize);
+        position = 0;
+        limit = uncompressedSize;
         return uncompressedSize;
     }
 
