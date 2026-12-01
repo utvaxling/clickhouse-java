@@ -1,9 +1,12 @@
 package com.clickhouse.client.api.data_formats;
 
+import com.clickhouse.client.api.ClientException;
 import com.clickhouse.client.api.data_formats.internal.BinaryStreamReader;
+import com.clickhouse.client.api.internal.ResponseSchemaCache;
 import com.clickhouse.client.api.metadata.TableSchema;
 import com.clickhouse.client.api.query.QuerySettings;
 import com.clickhouse.data.ClickHouseColumn;
+import com.clickhouse.data.ClickHouseDataType;
 import com.clickhouse.data.format.BinaryStreamUtils;
 import org.testng.Assert;
 import org.testng.annotations.Test;
@@ -18,6 +21,7 @@ import java.math.BigInteger;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.TimeZone;
@@ -86,6 +90,128 @@ public class ClickHouseBinaryFormatReaderTest {
 
             Assert.assertTrue(reader.getBigDecimal(name).compareTo(BigDecimal.valueOf((testValue))) == 0);
         }
+    }
+
+    @Test
+    public void testReadersWithOneSchemaCacheShareTheSchema() throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeHeader(out, new String[]{"id", "name"}, new String[]{"Int32", "String"});
+        BinaryStreamUtils.writeInt32(out, 7);
+        BinaryStreamUtils.writeString(out, "seven");
+        byte[] sameHeader = out.toByteArray();
+
+        out = new ByteArrayOutputStream();
+        writeHeader(out, new String[]{"id", "name"}, new String[]{"Int64", "String"});
+        BinaryStreamUtils.writeInt64(out, 8L);
+        BinaryStreamUtils.writeString(out, "eight");
+        byte[] otherType = out.toByteArray();
+
+        ResponseSchemaCache cache = new ResponseSchemaCache();
+        RowBinaryWithNamesAndTypesFormatReader first = newReader(sameHeader, cache);
+        RowBinaryWithNamesAndTypesFormatReader second = newReader(sameHeader, cache);
+        RowBinaryWithNamesAndTypesFormatReader third = newReader(otherType, cache);
+        RowBinaryWithNamesAndTypesFormatReader noCache = newReader(sameHeader, null);
+        RowBinaryWithNamesAndTypesFormatReader oldConstructor = new RowBinaryWithNamesAndTypesFormatReader(
+                new ByteArrayInputStream(sameHeader), new QuerySettings().setUseTimeZone("UTC"),
+                new BinaryStreamReader.DefaultByteBufferAllocator());
+
+        Assert.assertSame(second.getSchema(), first.getSchema());
+        Assert.assertNotSame(third.getSchema(), first.getSchema());
+        Assert.assertNotSame(noCache.getSchema(), first.getSchema());
+        Assert.assertNotSame(oldConstructor.getSchema(), first.getSchema());
+        Assert.assertEquals(cache.size(), 2);
+
+        for (RowBinaryWithNamesAndTypesFormatReader reader : Arrays.asList(first, second, noCache, oldConstructor)) {
+            Assert.assertEquals(reader.getSchema().getColumnByName("id").getDataType(), ClickHouseDataType.Int32);
+            Assert.assertNotNull(reader.next());
+            Assert.assertEquals(reader.getInteger("id"), 7);
+            Assert.assertEquals(reader.getString("name"), "seven");
+            Assert.assertEquals(reader.getString(2), "seven");
+            Assert.assertNull(reader.next());
+        }
+        Assert.assertEquals(third.getSchema().getColumnByName("id").getDataType(), ClickHouseDataType.Int64);
+        Assert.assertNotNull(third.next());
+        Assert.assertEquals(third.getLong("id"), 8L);
+        Assert.assertEquals(third.getString("name"), "eight");
+        Assert.assertNull(third.next());
+    }
+
+    @Test
+    public void testHeaderWithManyColumns() throws IOException {
+        // More columns than the first size of the header arrays of the reader
+        int columns = 2500;
+        String[] names = new String[columns];
+        String[] types = new String[columns];
+        for (int i = 0; i < columns; i++) {
+            names[i] = "c" + i;
+            types[i] = "Int32";
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeHeader(out, names, types);
+        for (int i = 0; i < columns; i++) {
+            BinaryStreamUtils.writeInt32(out, i);
+        }
+        byte[] data = out.toByteArray();
+
+        for (ResponseSchemaCache cache : Arrays.asList(new ResponseSchemaCache(), null)) {
+            RowBinaryWithNamesAndTypesFormatReader reader = newReader(data, cache);
+            Assert.assertEquals(reader.getSchema().getColumns().size(), columns);
+            Assert.assertNotNull(reader.next());
+            for (int i = 0; i < columns; i++) {
+                Assert.assertEquals(reader.getSchema().getColumnByIndex(i + 1).getColumnName(), "c" + i);
+                Assert.assertEquals(reader.getInteger(i + 1), i);
+            }
+            Assert.assertEquals(reader.getInteger("c2499"), 2499);
+            Assert.assertNull(reader.next());
+        }
+    }
+
+    @Test
+    public void testHeaderWithWrongColumnCount() throws IOException {
+        // The largest count that the format can give, and then only one name: the reader must fail
+        // with the usual exception and must not make arrays for that count
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        BinaryStreamUtils.writeVarInt(out, Integer.MAX_VALUE);
+        BinaryStreamUtils.writeString(out, "id");
+        byte[] data = out.toByteArray();
+
+        for (ResponseSchemaCache cache : Arrays.asList(new ResponseSchemaCache(), null)) {
+            try {
+                newReader(data, cache);
+                Assert.fail("Exception expected");
+            } catch (ClientException e) {
+                Assert.assertEquals(e.getMessage(), "Failed to read header");
+                Assert.assertTrue(e.getCause() instanceof EOFException, String.valueOf(e.getCause()));
+            }
+            if (cache != null) {
+                Assert.assertEquals(cache.size(), 0);
+            }
+        }
+    }
+
+    @Test
+    public void testEmptyStreamWithSchemaCache() throws IOException {
+        ResponseSchemaCache cache = new ResponseSchemaCache();
+        RowBinaryWithNamesAndTypesFormatReader reader = newReader(new byte[0], cache);
+        Assert.assertFalse(reader.hasNext());
+        Assert.assertNull(reader.next());
+        Assert.assertEquals(cache.size(), 0);
+    }
+
+    private static void writeHeader(ByteArrayOutputStream out, String[] names, String[] types) throws IOException {
+        BinaryStreamUtils.writeVarInt(out, names.length);
+        for (String name : names) {
+            BinaryStreamUtils.writeString(out, name);
+        }
+        for (String type : types) {
+            BinaryStreamUtils.writeString(out, type);
+        }
+    }
+
+    private static RowBinaryWithNamesAndTypesFormatReader newReader(byte[] data, ResponseSchemaCache cache) {
+        return new RowBinaryWithNamesAndTypesFormatReader(new ByteArrayInputStream(data),
+                new QuerySettings().setUseTimeZone("UTC"), new BinaryStreamReader.DefaultByteBufferAllocator(),
+                Collections.<ClickHouseDataType, Class<?>>emptyMap(), cache);
     }
 
     @Test
