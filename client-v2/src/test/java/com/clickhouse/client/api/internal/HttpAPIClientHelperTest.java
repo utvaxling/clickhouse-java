@@ -515,6 +515,58 @@ public class HttpAPIClientHelperTest {
                 "an insert body is compressed, so the request must declare the content encoding");
     }
 
+    @DataProvider(name = "requestBufferCases")
+    public static Object[][] requestBufferCases() {
+        return new Object[][]{
+                // client compression, HTTP compression, data compressed by the application, buffer expected
+                {false, false, false, true},
+                {true, false, false, false},
+                {true, true, false, false},
+                {true, false, true, true},
+                {true, true, true, true},
+        };
+    }
+
+    /**
+     * The code that writes an insert gets a {@link RequestBodyOutputStream} when its bytes go to the HTTP stream
+     * as they are. When the client compresses the body, the code writes into the compressing stream, which has a
+     * buffer of its own.
+     */
+    @Test(dataProvider = "requestBufferCases")
+    public void testDataRequestBody(boolean clientCompression, boolean useHttpCompression,
+                                    boolean appCompressedData, boolean bufferExpected) throws Exception {
+        for (boolean closeInCallback : new boolean[]{true, false}) {
+            Map<String, Object> reqConfig = compressionConfig(clientCompression, useHttpCompression, false);
+            reqConfig.put(ClientConfigProperties.APP_COMPRESSED_DATA.getKey(), appCompressedData);
+            byte[] body = new byte[100_000];
+            new java.util.Random(7).nextBytes(body);
+            List<Object> streams = new ArrayList<>();
+
+            HttpPost req = newHelper().createRequest(new HttpEndpoint("localhost", 8123, false, "/"), reqConfig,
+                    out -> {
+                        streams.add(out);
+                        // Value by value, as a row writer does
+                        for (int i = 0; i < body.length; i += 8) {
+                            out.write(body, i, Math.min(8, body.length - i));
+                        }
+                        if (closeInCallback) {
+                            out.close();
+                        }
+                    }).getDelegate();
+            ByteArrayOutputStream sent = new ByteArrayOutputStream();
+            req.getEntity().writeTo(sent);
+
+            assertEquals(streams.size(), 1);
+            assertEquals(streams.get(0) instanceof RequestBodyOutputStream, bufferExpected,
+                    "stream of the callback: " + streams.get(0).getClass().getName());
+            if (bufferExpected) {
+                assertEquals(sent.toByteArray(), body, "close in callback: " + closeInCallback);
+            } else {
+                assertTrue(sent.size() > 0);
+            }
+        }
+    }
+
     private static HttpAPIClientHelper newHelper() {
         return HttpAPIClientHelperFactory.newHelper(new HashMap<>(), LZ4Factory.fastestInstance());
     }
