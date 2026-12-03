@@ -900,7 +900,8 @@ public class HttpAPIClientHelper {
         try {
             String contentEncoding = req.containsHeader(HttpHeaders.CONTENT_ENCODING) ? req.getHeader(HttpHeaders.CONTENT_ENCODING).getValue() : null;
             req.setEntity(wrapRequestEntity(
-                    new EntityTemplate(-1, CONTENT_TYPE, contentEncoding, writeCallback),
+                    new EntityTemplate(-1, CONTENT_TYPE, contentEncoding,
+                            withRequestBuffer(writeCallback, contentEncoding, requestConfig)),
                     requestConfig));
         } catch (ProtocolException e) {
             throw new ClientException("failed to create request body entity", e);
@@ -1091,6 +1092,32 @@ public class HttpAPIClientHelper {
             Map<?, ?> params = (Map<?, ?>) requestConfig.get(KEY_STATEMENT_PARAMS);
             params.forEach((k, v) -> consumer.accept("param_" + k, String.valueOf(v)));
         }
+    }
+
+    /**
+     * Puts a buffer between the code that writes a request body and the stream of the HTTP client when no
+     * compressing stream comes between them. A compressing stream has a buffer of its own.
+     * The conditions are those of {@link #wrapRequestEntity(HttpEntity, Map)}.
+     *
+     * @param writeCallback - code that writes the request body
+     * @param contentEncoding - content encoding of the request, or {@code null}
+     * @param requestConfig - configuration of the request
+     * @return callback to give to the request entity
+     */
+    private static IOCallback<OutputStream> withRequestBuffer(IOCallback<OutputStream> writeCallback,
+                                                              String contentEncoding,
+                                                              Map<String, Object> requestConfig) {
+        boolean clientCompression = ClientConfigProperties.COMPRESS_CLIENT_REQUEST.getOrDefault(requestConfig);
+        boolean appCompressedData = ClientConfigProperties.APP_COMPRESSED_DATA.getOrDefault(requestConfig);
+        if (!appCompressedData && (contentEncoding != null || clientCompression)) {
+            return writeCallback;
+        }
+        return out -> {
+            RequestBodyOutputStream buffer = new RequestBodyOutputStream(out);
+            writeCallback.execute(buffer);
+            // Does nothing when the callback closed the stream.
+            buffer.flush();
+        };
     }
 
     private HttpEntity wrapRequestEntity(HttpEntity httpEntity, Map<String, Object> requestConfig) {
