@@ -41,8 +41,8 @@ public class QueryAll extends BenchmarkBase {
                 pojo = DataSetPojo.of(schema);
                 client.register(pojo.type(), schema);
                 query = getSelectQuery(dataState.tableNameFilled);
-                // The client only logs a column that has no setter. Prove one time that it fills the rows.
-                pojo.checkFilled(client.queryAll(query + " LIMIT 100", pojo.type(), schema));
+                // The client only logs a column that has no setter. Prove one time that it calls each setter.
+                pojo.checkFilled(client, query + " LIMIT 100", schema);
             } catch (RuntimeException e) {
                 // The teardown does not run after a setup that failed.
                 client.close();

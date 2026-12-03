@@ -60,9 +60,9 @@ public class PojoInsert extends BenchmarkBase {
                                 + " do not have the same columns");
                     }
                     client.register(pojo.type(), sourceSchema);
-                    final List<?> read = client.queryAll(getSelectQuery(source), pojo.type(), sourceSchema);
-                    pojo.checkFilled(read.subList(0, Math.min(100, read.size())));
-                    rows = read;
+                    // The client only logs a column that has no setter. Prove one time that it calls each setter.
+                    pojo.checkFilled(client, getSelectQuery(source) + " LIMIT 100", sourceSchema);
+                    rows = client.queryAll(getSelectQuery(source), pojo.type(), sourceSchema);
                 }
             } catch (RuntimeException e) {
                 // The teardown does not run after a setup that failed.

@@ -1,5 +1,6 @@
 package com.clickhouse.benchmark.data;
 
+import com.clickhouse.client.api.Client;
 import com.clickhouse.client.api.metadata.TableSchema;
 import com.clickhouse.data.ClickHouseColumn;
 import org.objectweb.asm.ClassWriter;
@@ -22,6 +23,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 /**
  * The POJO class of a table, made at run time with ASM: a public class with a no-argument constructor and,
@@ -32,13 +34,17 @@ import java.util.concurrent.atomic.AtomicInteger;
  * TableSchema schema = client.getTableSchema(table);
  * DataSetPojo pojo = DataSetPojo.of(schema);
  * client.register(pojo.type(), schema);
+ * pojo.checkFilled(client, "SELECT * FROM " + table + " LIMIT 100", schema);
  * List<?> rows = client.queryAll("SELECT * FROM " + table, pojo.type(), schema);
- * pojo.checkFilled(rows);
  * }</pre>
  *
  * <p>The name of a getter is {@code get} and the name of the column with its first letter in upper case; a
  * setter has {@code set}. The default strategy of the client finds them by these names. Tables with the same
  * column names and types get the same class.</p>
+ *
+ * <p>For {@link #checkFilled} there is a second class, the probe class. It has the same fields, getters and
+ * setters, and each of its setters also records that it was called. The row class has no such code, and the
+ * probe class is not a subclass of it, so the check does not change the objects or the code of a benchmark.</p>
  */
 public final class DataSetPojo {
 
@@ -46,19 +52,22 @@ public final class DataSetPojo {
 
     private static final AtomicInteger COUNTER = new AtomicInteger();
 
-    private final Class<?> type;
-    private final String[] columns;
-    private final MethodHandle[] getters;
+    // The field of the probe class that records the calls of its setters. A column cannot have this name.
+    private static final String PROBE_CALLS = "$calls";
 
-    private DataSetPojo(Class<?> type, String[] columns, Class<?>[] propertyTypes) throws ReflectiveOperationException {
+    private final Class<?> type;
+    private final Class<?> probe;
+    private final String[] columns;
+    private final MethodHandle probeConstructor;
+    private final MethodHandle probeCalls;
+
+    private DataSetPojo(Class<?> type, Class<?> probe, String[] columns) throws ReflectiveOperationException {
         this.type = type;
+        this.probe = probe;
         this.columns = columns;
         final MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-        this.getters = new MethodHandle[columns.length];
-        for (int i = 0; i < columns.length; i++) {
-            getters[i] = lookup.findVirtual(type, "get" + capitalize(columns[i]),
-                    MethodType.methodType(propertyTypes[i]));
-        }
+        this.probeConstructor = lookup.findConstructor(probe, MethodType.methodType(void.class));
+        this.probeCalls = lookup.findGetter(probe, PROBE_CALLS, boolean[].class);
     }
 
     /**
@@ -128,36 +137,57 @@ public final class DataSetPojo {
     }
 
     /**
-     * Proves that a read has set every property: for each property, one of the rows has a value that is not
-     * {@code null}, not zero and not {@code false}. The client only logs a column that has no setter, so
-     * without this proof a benchmark could read less than it says.
+     * Proves that the client calls the setter of every column. Reads the rows of a query into objects of the
+     * probe class and looks at the calls that their setters recorded. The values are not used: a {@code NULL},
+     * a zero and a {@code false} are values of a column like all others. The client only logs a column that
+     * has no setter, so without this proof a benchmark could read less than it says.
      *
-     * @param rows objects of the generated class that the client has filled; more than a few, because a column
-     *             can have a zero in one row
-     * @throws IllegalStateException when there is no row, or when a property has no value in any row
+     * <p>The client finds a setter by its name, and the probe class has the names of the row class. The rows
+     * of the probe class come from an allocator, so the client does not make them with reflection as it makes
+     * the rows of a benchmark.</p>
+     *
+     * @param client client that reads the rows; this method registers the probe class in it
+     * @param query  query that returns some rows of the table; a few rows are enough
+     * @param schema schema of the table
+     * @throws IllegalStateException when the query returns no row, or when the client did not call a setter
      */
-    public void checkFilled(List<?> rows) {
+    public void checkFilled(Client client, String query, TableSchema schema) {
+        client.register(probe, schema);
+        final List<?> rows = read(client, query, probe, schema, this::newProbe);
         if (rows.isEmpty()) {
             throw new IllegalStateException("No rows to check");
         }
         try {
-            for (int i = 0; i < columns.length; i++) {
-                boolean hasValue = false;
-                for (int r = 0; r < rows.size() && !hasValue; r++) {
-                    final Object value = getters[i].invoke(rows.get(r));
-                    hasValue = value != null && !Boolean.FALSE.equals(value)
-                            && !(value instanceof Number && ((Number) value).doubleValue() == 0);
-                }
-                if (!hasValue) {
-                    throw new IllegalStateException("The property of column " + columns[i] + " has no value in "
-                            + rows.size() + " rows: the client did not call its setter");
+            for (Object row : rows) {
+                final boolean[] calls = (boolean[]) probeCalls.invoke(row);
+                for (int i = 0; i < columns.length; i++) {
+                    if (!calls[i]) {
+                        throw new IllegalStateException("The client did not call the setter of column " + columns[i]);
+                    }
                 }
             }
         } catch (RuntimeException e) {
             throw e;
         } catch (Throwable e) {
-            throw new IllegalStateException("Cannot read a row of " + type.getName(), e);
+            throw new IllegalStateException("Cannot read a row of " + probe.getName(), e);
         }
+    }
+
+    private Object newProbe() {
+        try {
+            return probeConstructor.invoke();
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable e) {
+            throw new IllegalStateException("Cannot make a row of " + probe.getName(), e);
+        }
+    }
+
+    // The probe class is a Class<?>, so the type of its rows has no name here.
+    @SuppressWarnings("unchecked")
+    private static <T> List<T> read(Client client, String query, Class<T> rowType, TableSchema schema,
+                                    Supplier<?> allocator) {
+        return client.queryAll(query, rowType, schema, (Supplier<T>) allocator);
     }
 
     private static DataSetPojo make(List<ClickHouseColumn> schemaColumns) {
@@ -175,24 +205,39 @@ public final class DataSetPojo {
             }
         }
         final String name = DataSetPojo.class.getPackage().getName() + ".GeneratedRow" + COUNTER.incrementAndGet();
-        final byte[] code = generate(name.replace('.', '/'), columns, propertyTypes);
+        final String probeName = name + "Probe";
+        final Loader loader = new Loader(DataSetPojo.class.getClassLoader());
         try {
-            return new DataSetPojo(new Loader(DataSetPojo.class.getClassLoader()).define(name, code), columns,
-                    propertyTypes);
+            final Class<?> type = loader.define(name,
+                    generate(name.replace('.', '/'), columns, propertyTypes, false));
+            final Class<?> probe = loader.define(probeName,
+                    generate(probeName.replace('.', '/'), columns, propertyTypes, true));
+            return new DataSetPojo(type, probe, columns);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Cannot make the class " + name, e);
         }
     }
 
-    private static byte[] generate(String internalName, String[] columns, Class<?>[] propertyTypes) {
+    // Makes the row class, or the probe class: the same class with a record of the calls of its setters.
+    private static byte[] generate(String internalName, String[] columns, Class<?>[] propertyTypes, boolean probe) {
         final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         writer.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC | Opcodes.ACC_SUPER, internalName, null, "java/lang/Object",
                 null);
+        if (probe) {
+            writer.visitField(Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL, PROBE_CALLS, "[Z", null, null).visitEnd();
+        }
 
         final MethodVisitor init = writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
         init.visitCode();
         init.visitVarInsn(Opcodes.ALOAD, 0);
         init.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        if (probe) {
+            // this.$calls = new boolean[columns.length]
+            init.visitVarInsn(Opcodes.ALOAD, 0);
+            init.visitLdcInsn(columns.length);
+            init.visitIntInsn(Opcodes.NEWARRAY, Opcodes.T_BOOLEAN);
+            init.visitFieldInsn(Opcodes.PUTFIELD, internalName, PROBE_CALLS, "[Z");
+        }
         init.visitInsn(Opcodes.RETURN);
         init.visitMaxs(0, 0);
         init.visitEnd();
@@ -214,6 +259,14 @@ public final class DataSetPojo {
             final MethodVisitor setter = writer.visitMethod(Opcodes.ACC_PUBLIC, "set" + capitalize(field),
                     Type.getMethodDescriptor(Type.VOID_TYPE, propertyType), null, null);
             setter.visitCode();
+            if (probe) {
+                // this.$calls[i] = true
+                setter.visitVarInsn(Opcodes.ALOAD, 0);
+                setter.visitFieldInsn(Opcodes.GETFIELD, internalName, PROBE_CALLS, "[Z");
+                setter.visitLdcInsn(i);
+                setter.visitInsn(Opcodes.ICONST_1);
+                setter.visitInsn(Opcodes.BASTORE);
+            }
             setter.visitVarInsn(Opcodes.ALOAD, 0);
             setter.visitVarInsn(propertyType.getOpcode(Opcodes.ILOAD), 1);
             setter.visitFieldInsn(Opcodes.PUTFIELD, internalName, field, propertyType.getDescriptor());
