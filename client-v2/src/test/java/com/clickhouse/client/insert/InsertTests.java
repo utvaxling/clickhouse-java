@@ -648,6 +648,43 @@ public class InsertTests extends BaseIntegrationTest {
         }
     }
 
+    /**
+     * Strings of each kind come back as they were written: empty, short and long ASCII strings on both sides of
+     * the length that the request buffer takes with no array, and strings that are not ASCII.
+     */
+    @Test
+    public void testWriterWithStringsOfManyKinds() throws Exception {
+        String tableName = "strings_of_many_kinds_" + UUID.randomUUID().toString().replace('-', '_');
+        initTable(tableName, "CREATE TABLE \"" + tableName + "\" (id Int32, s String, n Nullable(String)) ORDER BY ()");
+
+        char[] many = new char[70_000];
+        Arrays.fill(many, 'x');
+        String[] values = {"", "a", "exactly twenty-four chrs", "twenty-five characters !!", "caf\u00e9",
+                "\u00e9t\u00e9", "\u0100", "ab\u0141cd", "\u041f\u0440\u0438\u0432\u0435\u0442", "\u65e5\u672c\u8a9e",
+                "a\ud83d\ude00b", "a\u0000b", new String(many, 0, 300), new String(many)};
+        TableSchema schema = client.getTableSchema(tableName);
+        ClickHouseFormat format = ClickHouseFormat.RowBinary;
+        try (InsertResponse response = client.insert(tableName, out -> {
+            RowBinaryFormatWriter w = new RowBinaryFormatWriter(out, schema, format);
+            for (int i = 0; i < values.length; i++) {
+                w.setValue(1, i);
+                w.setValue(2, values[i]);
+                w.setValue(3, i % 2 == 0 ? values[i] : null);
+                w.commitRow();
+            }
+        }, format, new InsertSettings()).get()) {
+            Assert.assertEquals(response.getWrittenRows(), values.length);
+        }
+
+        List<GenericRecord> records = client.queryAll("SELECT id, s, n FROM \"" + tableName + "\" ORDER BY id");
+        Assert.assertEquals(records.size(), values.length);
+        for (int i = 0; i < values.length; i++) {
+            Assert.assertEquals(records.get(i).getInteger("id"), i);
+            Assert.assertEquals(records.get(i).getString("s"), values[i], "row " + i);
+            Assert.assertEquals(records.get(i).getString("n"), i % 2 == 0 ? values[i] : null, "row " + i);
+        }
+    }
+
     @Test
     public void testWriterWithMaterialize() throws Exception {
         String tableName = "table_name_with_materialize";
