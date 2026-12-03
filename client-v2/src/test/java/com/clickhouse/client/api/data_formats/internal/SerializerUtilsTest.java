@@ -857,4 +857,27 @@ public class SerializerUtilsTest {
         Assert.assertEquals(in.read(), ClickHouseDataType.CUSTOM_TYPE_BIN_TAG & 0xFF);
         Assert.assertEquals(BinaryStreamReader.readString(in), typeName);
     }
+
+    /**
+     * A String column written into the buffer of a request body has the bytes that any other stream gets.
+     */
+    @Test
+    public void testStringColumnThroughRequestBuffer() throws Exception {
+        ClickHouseColumn column = ClickHouseColumn.of("s", "String");
+        Object[] values = {"", "abc", "exactly twenty-four chrs", "twenty-five characters !!", "caf\u00e9",
+                "\u0100", "\u041f\u0440\u0438\u0432\u0435\u0442", new StringBuilder("builder"), 12345, 'c',
+                "bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8)};
+        java.io.ByteArrayOutputStream expected = new java.io.ByteArrayOutputStream();
+        java.io.ByteArrayOutputStream sent = new java.io.ByteArrayOutputStream();
+        try (com.clickhouse.client.api.internal.RequestBodyOutputStream buffer =
+                     new com.clickhouse.client.api.internal.RequestBodyOutputStream(sent)) {
+            for (Object value : values) {
+                SerializerUtils.serializeData(expected, value, column);
+                SerializerUtils.serializeData(buffer, value, column);
+            }
+        }
+        Assert.assertEquals(sent.toByteArray(), expected.toByteArray());
+        // The length byte and the text of each of the 11 values
+        Assert.assertEquals(expected.size(), 11 + 0 + 3 + 24 + 25 + 5 + 2 + 12 + 7 + 5 + 1 + 5);
+    }
 }

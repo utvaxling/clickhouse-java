@@ -2,6 +2,7 @@ package com.clickhouse.client.api.data_formats.internal;
 
 import com.clickhouse.client.api.Client;
 import com.clickhouse.client.api.ClientException;
+import com.clickhouse.client.api.internal.RequestBodyOutputStream;
 import com.clickhouse.client.api.serde.POJOFieldDeserializer;
 import com.clickhouse.data.ClickHouseAggregateFunction;
 import com.clickhouse.data.ClickHouseColumn;
@@ -714,7 +715,7 @@ public class SerializerUtils {
                 } else if (value instanceof StringValue) {
                     BinaryStreamUtils.writeString(stream, ((StringValue) value).toByteArray());
                 } else {
-                    BinaryStreamUtils.writeString(stream, convertToString(value));
+                    writeString(stream, convertToString(value));
                 }
                 break;
             case FixedString:
@@ -1083,6 +1084,18 @@ public class SerializerUtils {
 
     public static String convertToString(Object value) {
         return java.lang.String.valueOf(value);
+    }
+
+    /**
+     * Writes the value of a String column: the length in bytes and the bytes in UTF-8. The buffer of a request
+     * body takes a short ASCII string with no array in between; the bytes are the same.
+     */
+    private static void writeString(OutputStream stream, String value) throws IOException {
+        if (stream instanceof RequestBodyOutputStream) {
+            ((RequestBodyOutputStream) stream).writeString(value);
+        } else {
+            BinaryStreamUtils.writeString(stream, value);
+        }
     }
 
     /**
